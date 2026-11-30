@@ -16,7 +16,7 @@ const logic = script
   .replace(/firebase\.initializeApp[\s\S]*?const db = firebase\.database\(\);/, '');
 
 const factory = new Function(logic +
-  ';return {LIMITS, clampQty, cleanText, unitStep, formatQty, buildAiPrompt, themeTokens, nextScheme, resolveDark, CATEGORIES, DIET, PALETTE, CAT_ICON, dietDefaults, dietItems, ING_DICT, ingNorm, ingSplit, ingStripParens, ingMatch, ingParseQty, ingLineMinor, mergeQty, ingPlan, ingPlanPairs, weekPlan, itemPayload, itemSnapshot, validRoomCode, GYM_DAYS, GYM_SHEET_ID, gymParseGviz, gymHeaderParts, gymLastKg, gymFormatKg, gymDayModel, GYM_WEEKS, GYM_WRITE_TOKEN, gymCellText, gymWeeks, gymLogPayload, gymHistory, gymEntryText, gymRestLabel, gymActiveWeek, gymDaySummary, GYM_GUIDE, gymGuideFor, gymNoteParts, gymRestSeconds, gymClock, gymTimerNext, FIG_ANIM, FIG_FOR, fig3SVG, fig3Joints, figLerp, figPhase, gymSetsSummary, gymSuggestWeek};');
+  ';return {LIMITS, clampQty, cleanText, unitStep, formatQty, buildAiPrompt, themeTokens, nextScheme, resolveDark, CATEGORIES, DIET, PALETTE, CAT_ICON, dietDefaults, dietItems, ING_DICT, ingNorm, ingSplit, ingStripParens, ingMatch, ingParseQty, ingLineMinor, mergeQty, ingPlan, ingPlanPairs, weekPlan, itemPayload, itemSnapshot, validRoomCode, GYM_DAYS, GYM_SHEET_ID, gymParseGviz, gymHeaderParts, gymLastKg, gymFormatKg, gymDayModel, GYM_WEEKS, GYM_WRITE_TOKEN, gymCellText, gymWeeks, gymLogPayload, gymHistory, gymEntryText, gymRestLabel, gymActiveWeek, gymDaySummary, GYM_GUIDE, gymGuideFor, gymNoteParts, gymRestSeconds, gymClock, gymTimerNext, FIG_ANIM, FIG_FOR, fig3SVG, fig3Joints, figLerp, figPhase, gymSetsSummary, gymSuggestWeek, gymApplyRecent, gymSameEntry};');
 const m = factory();
 
 let pass = 0, fail = 0;
@@ -439,6 +439,27 @@ const swM = { total: 2, exercises: [{ sets: 1, weeks: { 3: { kg: 1, reps: '' } }
 t('gymSuggestWeek: πλήρης εβδομάδα → επόμενη', m.gymSuggestWeek(swM, null) === 4);
 t('gymSuggestWeek: μισή εβδομάδα → ίδια', m.gymSuggestWeek({ total: 2, exercises: [{ sets: 1, weeks: { 3: { kg: 1, reps: '' } } }, { sets: 1, weeks: {} }] }, null) === 3);
 t('gymSuggestWeek: εβδ. 12 πλήρης → μένει 12', m.gymSuggestWeek({ total: 1, exercises: [{ sets: 1, weeks: { 12: { kg: 1, reps: '' } } }] }, null) === 12);
+
+// v8.15: πρόσφατες καταχωρήσεις πάνω από παλιό αντίγραφο του Sheet
+const rm = { total: 4, exercises: [{ name: 'Α1', sets: 3, weeks: {} }, { name: 'Α2', sets: 3, weeks: { 1: { kg: 30, reps: '10' } } }] };
+const now0 = 1e12;
+const r1 = m.gymApplyRecent(rm, 'Γ', [{ day: 'Γ', exercise: 'Α1', week: 2, kg: 40, reps: '9', ts: now0 - 1000 }], now0);
+t('gymApplyRecent: νέα τιμή φαίνεται αμέσως', r1.model.exercises[0].weeks[2].kg === 40 && r1.keep.length === 1);
+t('gymApplyRecent: δεν αλλάζει το αρχικό μοντέλο', !rm.exercises[0].weeks[2]);
+const r2 = m.gymApplyRecent(rm, 'Γ', [{ day: 'Γ', exercise: 'Α2', week: 1, kg: 30, reps: '10', ts: now0 }], now0);
+t('gymApplyRecent: όταν το Sheet έχει ήδη την τιμή, φεύγει από τις πρόσφατες', r2.keep.length === 0 && r2.model.exercises[1].weeks[1].kg === 30);
+const r3 = m.gymApplyRecent(rm, 'Γ', [{ day: 'Γ', exercise: 'Α2', week: 1, kg: 32.5, reps: '8', ts: now0 }], now0);
+t('gymApplyRecent: πρόσφατη διόρθωση νικάει το παλιό αντίγραφο', r3.model.exercises[1].weeks[1].kg === 32.5 && r3.keep.length === 1);
+const r4 = m.gymApplyRecent(rm, 'Γ', [{ day: 'Γ', exercise: 'Α1', week: 2, kg: 40, reps: '9', ts: now0 - 31 * 60000 }, { day: 'Δ', exercise: 'Χ', week: 1, kg: 1, reps: '', ts: now0 }], now0);
+t('gymApplyRecent: παλιές (30′+) πετιούνται, άλλης ημέρας κρατιούνται', !r4.model.exercises[0].weeks[2] && r4.keep.length === 1 && r4.keep[0].day === 'Δ');
+t('gymSameEntry', m.gymSameEntry({ kg: 30, reps: '10' }, { kg: '30', reps: '10 ' }) && !m.gymSameEntry({ kg: 30, reps: '10' }, { kg: 30, reps: '9' }) && !m.gymSameEntry(undefined, { kg: 1 }));
+
+// v8.15: κανένα inline handler δεν καλεί συνάρτηση που έχει ίδιο όνομα με id στοιχείου
+{
+  const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map(x => x[1]));
+  const clash = [...html.matchAll(/\son[a-z]+="([A-Za-z_$][\w$]*)\(/g)].map(x => x[1]).filter(f => ids.has(f));
+  t('inline handlers: καμία σύγκρουση με id στοιχείου' + (clash.length ? ' (' + clash.join(', ') + ')' : ''), clash.length === 0);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

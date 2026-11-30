@@ -879,7 +879,7 @@
 <div class="sheet" id="gymLogSheet" role="dialog" aria-modal="true" aria-labelledby="gymLogTitle">
   <div class="grip"></div>
   <h3 id="gymLogTitle">Καταχώρηση</h3>
-  <form onsubmit="gymLogSubmit(event)">
+  <form id="gymLogForm">
     <div class="field">
       <label id="gymWeekLabel">Εβδομάδα</label>
       <div class="wk-chips" id="gymWeekChips" role="group" aria-labelledby="gymWeekLabel"></div>
@@ -894,7 +894,7 @@
         <input type="text" id="gymReps" placeholder="π.χ. 8-8-7" autocomplete="off" maxlength="40">
       </div>
     </div>
-    <button type="submit" class="submit" id="gymLogSubmit">Καταχώρηση στο Sheet</button>
+    <button type="submit" class="submit" id="gymLogBtn">Καταχώρηση στο Sheet</button>
   </form>
 </div>
 
@@ -2019,6 +2019,31 @@ function gymSuggestWeek(model, pref) {
   const w = gymActiveWeek(ex, pref);
   const s = gymDaySummary(model, w);
   return s.count > 0 && s.logged === s.count && w < GYM_WEEKS ? w + 1 : w;
+}
+
+/* v8.15: πρόσφατες καταχωρήσεις — η Google δίνει για λίγα λεπτά παλιό αντίγραφο του Sheet (gviz cache),
+   οπότε ό,τι γράψαμε το «επικαλύπτουμε» στο μοντέλο μέχρι να εμφανιστεί και στο Sheet (ή να περάσουν 30′). */
+const GYM_RECENT_MS = 30 * 60 * 1000;
+function gymSameEntry(a, b) {
+  return !!a && !!b && (a.kg == null ? null : Number(a.kg)) === (b.kg == null ? null : Number(b.kg)) &&
+    String(a.reps || '').trim() === String(b.reps || '').trim();
+}
+// → { model, keep }: μοντέλο με τις πρόσφατες τιμές της ημέρας, και ποιες πρόσφατες κρατάμε ακόμα.
+function gymApplyRecent(model, day, recent, now) {
+  const keep = [];
+  if (!model || !Array.isArray(model.exercises)) return { model: model, keep: (recent || []).slice() };
+  const out = Object.assign({}, model, { exercises: model.exercises.map(x => Object.assign({}, x, { weeks: Object.assign({}, x.weeks || {}) })) });
+  (recent || []).forEach(r => {
+    if (!r || now - r.ts > GYM_RECENT_MS) return;           // έληξε
+    if (r.day !== day) { keep.push(r); return; }             // άλλη ημέρα — κράτα το
+    const x = out.exercises.find(e => e.name === r.exercise);
+    if (!x) { keep.push(r); return; }
+    const entry = { kg: r.kg == null ? null : r.kg, reps: r.reps || '' };
+    if (gymSameEntry(x.weeks[r.week], entry)) return;       // το Sheet το έχει πια — δεν χρειάζεται
+    x.weeks[r.week] = entry;
+    keep.push(r);
+  });
+  return { model: out, keep: keep };
 }
 
 /* ---------- Room ---------- */
@@ -3794,7 +3819,20 @@ GYM_DAYS.forEach(d => document.getElementById('navGym' + d).addEventListener('cl
 
 function gymUrl(d) {
   return 'https://docs.google.com/spreadsheets/d/' + GYM_SHEET_ID +
-    '/gviz/tq?tqx=out:json&sheet=' + encodeURIComponent('Ημέρα ' + d);
+    '/gviz/tq?tqx=out:json&sheet=' + encodeURIComponent('Ημέρα ' + d) + '&_=' + Date.now();
+}
+function gymRecentGet() { try { const a = JSON.parse(lsGet('sm-gym-recent') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+// Μετά από επιτυχημένη εγγραφή: θυμήσου την, και δείξ' την αμέσως στην κάρτα (χωρίς να περιμένουμε τη Google).
+function gymRecentAdd(p) {
+  const a = gymRecentGet().filter(r => !(r.day === p.day && r.exercise === p.exercise && r.week === p.week));
+  a.push({ day: p.day, exercise: p.exercise, week: p.week, kg: p.kg == null ? null : p.kg, reps: p.reps || '', ts: Date.now() });
+  lsSet('sm-gym-recent', JSON.stringify(a.slice(-60)));
+  const c = gymCacheGet(p.day);
+  if (!c) return;
+  const res = gymApplyRecent(c.model, p.day, gymRecentGet(), Date.now());
+  lsSet('sm-gym-' + p.day, JSON.stringify({ ts: c.ts, model: res.model }));
+  if (gymNow && gymNow.day === p.day) gymNow.model = res.model;
+  if (inGymMode() && gymDay === p.day) gymRender(p.day, res.model, c.ts);
 }
 function gymCacheGet(d) {
   try { const o = JSON.parse(lsGet('sm-gym-' + d)); return o && o.model ? o : null; } catch (e) { return null; }
@@ -3812,9 +3850,12 @@ function gymFetch(d) {
   fetch(gymUrl(d))
     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
     .then(t => {
-      const model = gymDayModel(gymParseGviz(t));
-      if (!model) throw new Error('parse');
+      const raw = gymDayModel(gymParseGviz(t));
+      if (!raw) throw new Error('parse');
       const ts = Date.now();
+      const res = gymApplyRecent(raw, d, gymRecentGet(), ts);
+      lsSet('sm-gym-recent', JSON.stringify(res.keep));
+      const model = res.model;
       lsSet('sm-gym-' + d, JSON.stringify({ ts: ts, model: model }));
       if (inGymMode() && gymDay === d) gymRender(d, model, ts);
     })
@@ -4136,7 +4177,7 @@ function gymWorkCommit(ex) {
     if (!gymT) return;
     gymT.saved[ex] = ok ? 'ok' : 'fail';
     gymWorkSave();
-    if (!ok) gymPendingAdd(payload);
+    if (ok) gymRecentAdd(payload); else gymPendingAdd(payload);
     showToast(ok ? 'Αποθηκεύτηκε στο Sheet: ' + gymEntryText({ kg: payload.kg, reps: payload.reps }) : 'Δεν αποθηκεύτηκε στο Sheet — κρατήθηκε στη συσκευή');
     if (gymT.phase === 'done') gymWorkRender();
   });
@@ -4151,7 +4192,7 @@ function gymPendingAdd(p) { const a = gymPendingGet().filter(x => !(x.day === p.
 function gymFlushPending() {
   const a = gymPendingGet();
   if (!a.length) return Promise.resolve(0);
-  return Promise.all(a.map(p => gymSend(p).then(ok => ok ? null : p))).then(rest => {
+  return Promise.all(a.map(p => gymSend(p).then(ok => { if (ok) gymRecentAdd(p); return ok ? null : p; }))).then(rest => {
     const left = rest.filter(Boolean);
     lsSet('sm-gym-pending', JSON.stringify(left));
     return a.length - left.length;
@@ -4429,7 +4470,7 @@ function gymLogSubmit(ev) {
     document.getElementById('gymKg').value, document.getElementById('gymReps').value);
   if (!payload) { showToast('Γράψε κιλά (0–999) ή επαναλήψεις'); return; }
   if (!GYM_WRITE_URL) { showToast('Δεν έχει ρυθμιστεί ακόμα η σύνδεση με το Sheet'); return; }
-  const btn = document.getElementById('gymLogSubmit');
+  const btn = document.getElementById('gymLogBtn');
   btn.disabled = true;
   btn.textContent = 'Αποστολή…';
   const day = gymLogCtx.day;
@@ -4444,11 +4485,15 @@ function gymLogSubmit(ev) {
       lsSet('sm-gym-week', String(payload.week));
       closeSheets();
       showToast('Καταχωρήθηκε στο Sheet (Εβδ ' + payload.week + ')');
+      gymRecentAdd(payload);
       gymFetch(day);
     })
-    .catch(() => { showToast('Δεν έγινε η καταχώρηση. Δοκίμασε ξανά.'); })
+    .catch(e => { showToast(e && e.message === 'write' ? 'Το Sheet δεν δέχτηκε την καταχώρηση. Δοκίμασε ξανά.' : 'Δεν έγινε η καταχώρηση — έλεγξε τη σύνδεση στο internet.'); })
     .then(() => { btn.disabled = false; btn.textContent = 'Καταχώρηση στο Sheet'; });
 }
+
+// v8.15: listener αντί για inline onsubmit — το id του κουμπιού «σκίαζε» τη συνάρτηση (window.gymLogSubmit = το κουμπί)
+document.getElementById('gymLogForm').addEventListener('submit', gymLogSubmit);
 
 applyScheme();
 gRender();
